@@ -771,6 +771,8 @@ export class Bridge implements ConnectionHost {
    * Never records prompt text or file contents; only method, ids and a short label.
    */
   auditRpc(conn: DeviceConnection, method: string, requestId: string | number | undefined, params: Record<string, unknown>): void {
+    // An answered approval must not get a trailing "still waiting" push (see PushNotifier.defer).
+    if ((method === 'tool.approve' || method === 'tool.deny') && typeof params.requestId === 'string') this.pusher?.resolveApproval(params.requestId)
     const isGitWrite = GIT_WRITE_RE.test(method)
     if (!AUDITED_METHODS.has(method) && !isGitWrite) return
     const str = (v: unknown): string | null => (typeof v === 'string' && v ? v.replace(/[\u0000-\u001f]/g, ' ').slice(0, 80) : null)

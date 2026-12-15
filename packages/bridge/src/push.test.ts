@@ -1,5 +1,5 @@
 import { generateSigningKey, isMethodAllowed, relayIdFromPublicKey, verifyForRelayId } from '@dorabot-remote/protocol'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Bridge } from './bridge.js'
 import { PushNotifier, relayHttpBase } from './push.js'
 import { Store } from './store.js'
@@ -109,6 +109,60 @@ describe('push triggers', () => {
     s.tick(31_000)
     await s.fire('agent.tool_approval', { requestId: 'a3' })
     expect(s.calls.map((c) => bodyOf(c).rid)).toEqual(['a1', 'q1', 'a3'])
+  })
+
+  it('sends one trailing push for a coalesced approval still pending when the window ends', async () => {
+    vi.useFakeTimers()
+    try {
+      const s = setup()
+      s.device()
+      await s.fire('agent.tool_approval', { requestId: 'a1' })
+      s.tick(5_000)
+      await s.fire('agent.tool_approval', { requestId: 'a2' })
+      expect(s.calls.map((c) => bodyOf(c).rid)).toEqual(['a1'])
+      s.tick(25_000)
+      vi.advanceTimersByTime(25_000)
+      await vi.runOnlyPendingTimersAsync()
+      expect(s.calls.map((c) => bodyOf(c).rid)).toEqual(['a1', 'a2'])
+      expect(bodyOf(s.calls[1]!).kind).toBe('approval')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('cancels the trailing push when the approval is answered first', async () => {
+    vi.useFakeTimers()
+    try {
+      const s = setup()
+      s.device()
+      await s.fire('agent.tool_approval', { requestId: 'a1' })
+      s.tick(5_000)
+      await s.fire('agent.tool_approval', { requestId: 'a2' })
+      s.n.resolveApproval('a2')
+      s.tick(25_000)
+      vi.advanceTimersByTime(60_000)
+      await vi.runOnlyPendingTimersAsync()
+      expect(s.calls.map((c) => bodyOf(c).rid)).toEqual(['a1'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not send the trailing push to a device that connected in the meantime', async () => {
+    vi.useFakeTimers()
+    try {
+      const s = setup()
+      const d = s.device()
+      await s.fire('agent.tool_approval', { requestId: 'a1' })
+      await s.fire('agent.tool_approval', { requestId: 'a2' })
+      s.connected.add(d.id)
+      s.tick(31_000)
+      vi.advanceTimersByTime(31_000)
+      await vi.runOnlyPendingTimersAsync()
+      expect(s.calls.map((c) => bodyOf(c).rid)).toEqual(['a1'])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('result/error are off by default and opt-in per device', async () => {
