@@ -277,6 +277,7 @@ export class Bridge implements ConnectionHost {
     this.gateway = new GatewayClient({
       socketPath: this.paths.gatewaySocket,
       token: readGatewayToken(this.paths),
+      readToken: () => readGatewayToken(this.paths),
       log: (m) => this.log(m),
     })
     this.gateway.on('ready', () => void this.onGatewayReady())
