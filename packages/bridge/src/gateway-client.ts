@@ -15,6 +15,8 @@ interface PendingRpc {
 export interface GatewayClientOptions {
   socketPath: string
   token: string
+  /** Re-read the token after an auth failure: the gateway may have rotated it while the bridge ran. */
+  readToken?: () => string
   log?: (msg: string) => void
 }
 
@@ -158,11 +160,26 @@ export class GatewayClient extends EventEmitter {
     } catch (err) {
       this.lastError = (err as Error).message
       this.log(`gateway auth failed: ${this.lastError}`)
+      this.refreshToken()
       try {
         ws.close()
       } catch {
         // Already closing.
       }
+    }
+  }
+
+  /** Picks up a rotated token before the close handler schedules the retry. */
+  private refreshToken(): void {
+    if (!this.opts.readToken) return
+    try {
+      const fresh = this.opts.readToken()
+      if (fresh && fresh !== this.opts.token) {
+        this.opts.token = fresh
+        this.log('gateway token changed on disk; retrying with the new one')
+      }
+    } catch (err) {
+      this.log(`could not re-read the gateway token: ${(err as Error).message}`)
     }
   }
 

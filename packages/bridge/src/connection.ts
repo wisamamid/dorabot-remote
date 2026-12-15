@@ -8,7 +8,9 @@ import {
   denialReason,
   fromB64,
   generateIdentity,
+  activeScopes,
   isMethodAllowed,
+  scopesForEvent,
   methodsForScopes,
   toB64,
 } from '@dorabot-remote/protocol'
@@ -32,6 +34,7 @@ import { encodeOutbound } from './compress.js'
 /** Replay is paced against this so a long catch-up cannot blow the socket buffer. */
 const SEND_HIGH_WATER_BYTES = 512 * 1024
 const REPLAY_CHUNK = 200
+const BACKFILL_CHUNK = 1000
 /** XChaCha20-Poly1305 tag. */
 const SEAL_OVERHEAD_BYTES = 16
 
@@ -142,7 +145,23 @@ export class DeviceConnection {
   }
 
   get scopes(): Scope[] {
-    return this.device?.scopes ?? []
+    return this.device ? activeScopes(this.device.scopes, this.device.scopeExpiry) : []
+  }
+
+  /** May this device be sent the event right now? Checked at the single exit, so replay, backfill and live all obey it. */
+  private mayReceive(event: string, sessionKey: string | null): boolean {
+    if (event === 'remote.scopes_changed') return true
+    const need = scopesForEvent(event, sessionKey)
+    if (need.length === 0) return true
+    const have = this.scopes
+    return need.every((s) => have.includes(s))
+  }
+
+  /** Stop following sessions the device no longer has the scope for. */
+  private pruneSubscriptions(): void {
+    if (this.scopes.includes('sessions')) return
+    this.subscriptions.clear()
+    this.heldLive = this.heldLive.filter(([e, , , k]) => this.mayReceive(e, k))
   }
 
   private cleanup(): void {
@@ -335,15 +354,15 @@ export class DeviceConnection {
     this.recheckDevice()
     if (this.closed || !this.device) return
 
-    if (!isMethodAllowed(env.method, this.device.scopes)) {
+    if (!isMethodAllowed(env.method, this.scopes)) {
       this.host.log(`refused ${env.method} from ${this.device.name} (scopes: ${this.device.scopes.join(', ')})`)
-      fail(denialReason(env.method, this.device.scopes), 'forbidden')
+      fail(denialReason(env.method, this.scopes), 'forbidden')
       return
     }
 
     // Drop params the phone has no business sending (e.g. tool.approve modifiedInput
     // without `terminal`). Done once, before anything is forwarded.
-    params = sanitizeParams(env.method, params, this.device.scopes)
+    params = sanitizeParams(env.method, params, this.scopes)
 
     this.host.auditRpc?.(this, env.method, env.id, params) // SEC-S3: audit log hook
     try {
@@ -360,15 +379,26 @@ export class DeviceConnection {
         // Backfill anything that happened on these sessions before the device
         // started following them. Without this, a session the phone itself just
         // started appears empty: its first events landed before the subscribe.
+        // Page like replayLoop: a single 1000-row query would silently drop the rest of a long session.
         for (const k of fresh) {
-          const from = Math.max(this.sentSeqByKey.get(k) ?? 0, this.authSeq)
-          const rows = this.host.eventsSince(from, 1000, [k]).filter((r) => r.sessionKey === k)
-          for (const row of rows) this.deliver(row.event, JSON.parse(row.data), row.seq, k)
+          let cursor = Math.max(this.sentSeqByKey.get(k) ?? 0, this.authSeq)
+          for (;;) {
+            const rows = this.host.eventsSince(cursor, BACKFILL_CHUNK, [k])
+            for (const row of rows) {
+              if (row.sessionKey === k) this.deliver(row.event, JSON.parse(row.data), row.seq, k)
+              cursor = row.seq
+            }
+            if (rows.length < BACKFILL_CHUNK) break
+          }
         }
 
         for (const k of keys) {
           const snap = this.host.snapshotFor(k)
-          if (snap) this.send({ t: 'event', event: 'session.snapshot', data: snap, sessionKey: k })
+          if (snap) {
+            // A snapshot carries the pending approval, so it is approval data too.
+            const data = this.scopes.includes('approvals') ? snap : { ...(snap as object), pendingApproval: null }
+            this.send({ t: 'event', event: 'session.snapshot', data, sessionKey: k })
+          }
         }
         return
       }
@@ -527,6 +557,16 @@ export class DeviceConnection {
    */
   forward(event: string, data: unknown, seq: number | undefined, sessionKey: string | null): void {
     if (!this.authed) return
+    if (event === 'remote.scopes_changed') {
+      // Pick up the new scopes before deciding what this device may still follow.
+      this.refreshDevice()
+      if (this.closed || !this.device) return
+      this.pruneSubscriptions()
+    }
+    if (!this.mayReceive(event, sessionKey)) {
+      if (!this.scopes.includes('sessions')) this.pruneSubscriptions()
+      return
+    }
     if (sessionKey && !this.subscriptions.has(sessionKey)) return
     if (this.replaying) {
       this.heldLive.push([event, data, seq, sessionKey])
@@ -541,6 +581,7 @@ export class DeviceConnection {
    * no session key), so overlapping paths cannot duplicate.
    */
   private deliver(event: string, data: unknown, seq: number | undefined, sessionKey: string | null): void {
+    if (!this.mayReceive(event, sessionKey)) return
     if (typeof seq === 'number') {
       if (sessionKey) {
         if (seq <= (this.sentSeqByKey.get(sessionKey) ?? 0)) return
@@ -550,22 +591,34 @@ export class DeviceConnection {
         this.sentGlobalSeq = seq
       }
     }
+    // A live snapshot carries the pending approval too.
+    if (event === 'session.snapshot' && !this.scopes.includes('approvals') && data && typeof data === 'object') data = { ...(data as object), pendingApproval: null }
     this.send({ t: 'event', event, data, seq, sessionKey: sessionKey ?? undefined })
   }
 
   /** Re-read this device's record: honour a revoke or scope change made elsewhere. */
   recheckDevice(): void {
-    if (this.closed || !this.device) return
+    const before = this.device
+    if (!before) return
+    const changed = this.refreshDevice()
+    if (changed && this.device) {
+      this.pruneSubscriptions()
+      this.forward('remote.scopes_changed', { scopes: this.scopes, expiry: this.device.scopeExpiry ?? {}, granted: null }, undefined, null)
+    }
+  }
+
+  /** Reload the device record. Closes the connection if it was revoked or removed. True when scopes or their deadlines changed. */
+  private refreshDevice(): boolean {
+    if (this.closed || !this.device) return false
     const fresh = this.host.getDevice(this.device.id)
     if (!fresh || fresh.revoked) {
       this.close(fresh ? 'revoked' : 'removed')
-      return
+      return false
     }
     const key = (d: DeviceRecord): string => `${[...d.scopes].sort().join(',')}|${JSON.stringify(d.scopeExpiry ?? {})}`
-    if (key(fresh) !== key(this.device)) {
-      this.device = fresh
-      this.forward('remote.scopes_changed', { scopes: fresh.scopes, expiry: fresh.scopeExpiry ?? {}, granted: null }, undefined, null)
-    }
+    const changed = key(fresh) !== key(this.device)
+    this.device = fresh
+    return changed
   }
 
   /** The internal, per-connection shell id prefix. */
@@ -612,6 +665,7 @@ export class DeviceConnection {
 
   private async replayLoop(afterSeq: number): Promise<void> {
     let cursor = afterSeq
+    if (!this.scopes.includes('sessions')) return
     const keys = this.subscriptions.size > 0 ? [...this.subscriptions] : this.host.knownSessionKeys()
     for (;;) {
       if (this.closed) return

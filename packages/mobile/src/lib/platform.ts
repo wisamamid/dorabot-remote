@@ -328,6 +328,12 @@ export function onNetworkChange(handler: () => void, onStatus?: (status: NetStat
   }
 }
 
+/**
+ * How long the app must stay inactive before `onAppBackground` fires. The Face ID sheet and
+ * Control Center also report inactive, and those must not tear down the connection.
+ */
+export const BACKGROUND_DEBOUNCE_MS = 3000
+
 /** Fired when the app goes to the background (iOS then suspends it, freezing its sockets). */
 export function onAppBackground(handler: () => void): () => void {
   if (!isNative) {
@@ -340,10 +346,24 @@ export function onAppBackground(handler: () => void): () => void {
   let cleanup: (() => void) | null = null
   void (async () => {
     const { App } = await import('@capacitor/app')
+    let timer: ReturnType<typeof setTimeout> | null = null
     const sub = await App.addListener('appStateChange', ({ isActive }) => {
-      if (!isActive) handler()
+      if (isActive) {
+        if (timer) clearTimeout(timer)
+        timer = null
+        return
+      }
+      if (!timer) {
+        timer = setTimeout(() => {
+          timer = null
+          handler()
+        }, BACKGROUND_DEBOUNCE_MS)
+      }
     })
-    cleanup = () => void sub.remove()
+    cleanup = () => {
+      if (timer) clearTimeout(timer)
+      void sub.remove()
+    }
   })()
   return () => cleanup?.()
 }

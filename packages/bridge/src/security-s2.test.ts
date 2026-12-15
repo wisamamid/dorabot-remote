@@ -212,7 +212,7 @@ describe('H4: folder allowlist', () => {
 
   it('keeps the denylist inside roots', () => {
     const c = ctx([proj])
-    for (const f of ['.env', '.env.local', 'k.pem', 'k.p8', 'id.key', '.ssh/id_rsa', '.aws/credentials', '.gnupg/x', '.git-credentials', '.zsh_history', '.netrc', '.npmrc', '.pypirc', 'Library/Keychains/x', '.git/config', '.ENV']) {
+    for (const f of ['.env', '.env.local', 'k.pem', 'k.p8', 'id.key', '.ssh/id_rsa', '.aws/credentials', '.gnupg/x', '.git-credentials', '.zsh_history', '.netrc', '.npmrc', '.pypirc', 'Library/Keychains/x', '.git/config', '.ENV', 'id_rsa', 'id_ed25519', 'id_ecdsa', 'id_rsa.pub.bak', 'deploy/id_ed25519', 'cert.p12', 'bundle.PFX', 'tls/server.pem', 'credentials', 'credentials.json', 'Credentials.yml']) {
       expect(checkPathParams('fs.read', { path: join(proj, f) }, c), f).toMatch(/blocked/)
     }
     // bridge/dorabot data dirs, even if somehow inside a root

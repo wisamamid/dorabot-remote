@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+### Security
+
+- Event replay, backfill and live forwarding now respect a device's permissions: session events need the sessions permission, approval events also need approvals, time-limited permissions stop applying the moment they lapse, and a permission change drops subscriptions the device can no longer use
+- Approval risk check: writes outside the session folder are now actually detected. The Mac bridge looks up each session's folder from the gateway (cached per session) and attaches it, with the home folder, to approvals before they are sent to the phone; the outside-folder check only applies when a folder is known (stock dorabot does not report one yet), and an unknown folder is treated as routine. Writes to credential paths (~/.ssh, .aws, keychains) and system folders stay risky either way
+- Approval risk check: flags curl/wget calls built from `$(...)`, backticks or variables (a way to smuggle files out in a URL), commands touching credentials (~/.ssh, .aws, .gnupg, keychains, SSH keys, .netrc, .p12/.pfx), and `security`, `launchctl`, `crontab` and `osascript`
+- remote.events now limits `limit` to a whole number from 1 to 1000 and rejects non-numeric values
+- App lock fails closed: if the lock setting cannot be read from secure storage (error or timeout), the app stays locked
+- Relay: requests for rooms must be a WebSocket upgrade with a well-formed token and a per-IP cap on distinct rooms is applied before a Durable Object can be created
+- Shared-folder guard also blocks SSH private keys (id_rsa, id_ed25519, id_ecdsa), .p12/.pfx bundles, credentials files and .netrc
+- Relay: the push replay guard and push rate window are kept in Durable Object storage, so a signed push can no longer be replayed after the room hibernates
+
+### Fixed
+
+- A second approval within 30 seconds of the first is no longer dropped from push notifications; it gets one trailing push when the window ends, unless it was answered first
+- Subscribing to a long session now backfills its whole history instead of stopping at the first 1000 events
+- The bridge re-reads the gateway token after an auth failure, so a rotated token no longer needs a bridge restart
+- The phone no longer disconnects when the Face ID sheet or Control Center briefly makes the app inactive; it waits 3 seconds before closing the connection
+- The phone saves its resume cursor at most once a second (and on background) instead of on every event
+
 ## Build 13 (202610261054) - 2026-10-26
 
 Big security and convenience release: richer approvals, a lost-phone lockdown, Apple Watch, widgets, a share extension and an Android app.

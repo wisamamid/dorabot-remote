@@ -67,6 +67,7 @@ import {
 import { forgetSent } from './push-hosts.js'
 import { clearDraftsForHost } from './offline-drafts.js'
 import { lapsedScopes } from './expiry.js'
+import { createCursorWriter, type CursorWriter } from './cursor-writer.js'
 
 export type { HostPairing, StoredPairing }
 
@@ -417,6 +418,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }): React
   const backgrounded = useRef(false)
   useEffect(() => {
     return onAppBackground(() => {
+      cursorWriter().flush()
       const c = clientRef.current
       if (!c) return
       backgrounded.current = true
@@ -495,6 +497,15 @@ export function ConnectionProvider({ children }: { children: ReactNode }): React
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // Throttled resume-cursor persistence (see cursor-writer.ts): one storage write a second at most.
+  const cursorWriterRef = useRef<CursorWriter | null>(null)
+  const cursorWriter = (): CursorWriter => {
+    if (!cursorWriterRef.current) {
+      cursorWriterRef.current = createCursorWriter({ write: (h, s) => void storage.set(cursorKey(h), String(s)).catch(() => {}) })
+    }
+    return cursorWriterRef.current
+  }
+
   const handleEvent = useCallback(
     (event: string, data: unknown, seq: number | undefined, sessionKey?: string) => {
       // Tap for features that keep their own cross-session state (the Inbox).
@@ -546,7 +557,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }): React
 
       const touched = aggRef.current.apply(event, data, seq, sessionKey)
       const hid = pairingRef.current?.hostId
-      if (typeof seq === 'number' && hid) void storage.set(cursorKey(hid), String(aggRef.current.cursor))
+      if (typeof seq === 'number' && hid) cursorWriter().note(hid, aggRef.current.cursor)
 
       // Three events mean a human has to do something or a run is stuck.
       if (event === 'agent.tool_approval' || event === 'agent.ask_user' || event === 'agent.elicitation') {
@@ -688,6 +699,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }): React
     await writeChain.current
     await storage.set(PAIRINGS_KEY, JSON.stringify(next))
     // A fresh pairing (new device identity) starts with no cursor and no cached state for that Mac.
+    cursorWriter().forget(record.hostId)
     await storage.remove(cursorKey(record.hostId)).catch(() => {})
     caches.current.drop(record.hostId)
     setAdding(false)
@@ -741,6 +753,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }): React
     if (next.pairings.length === 0) void clearAllPushKeys()
     caches.current.drop(p.hostId)
     await removeLegacyIfMatches(storage, p.hostId)
+    cursorWriter().forget(p.hostId)
     await storage.remove(cursorKey(p.hostId)).catch(() => {})
     await writeChain.current
     if (next.pairings.length === 0) await storage.remove(PAIRINGS_KEY)

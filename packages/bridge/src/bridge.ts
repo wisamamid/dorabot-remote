@@ -1,3 +1,4 @@
+import { homedir } from 'node:os'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from 'node:http'
 import { execFile } from 'node:child_process'
@@ -8,6 +9,8 @@ import {
   SCOPES,
   SCOPE_DEFAULTS,
   encodePairingPayload,
+  riskContextOf,
+  canReceiveEvent,
   fingerprint,
   fromB64,
   deriveRelayToken,
@@ -151,6 +154,50 @@ export interface BridgeOptions {
 /** How long a rule-add nonce stays valid after it is issued. */
 const RULE_CHALLENGE_MS = 60_000
 
+const EVENTS_DEFAULT_LIMIT = 200
+const EVENTS_MAX_LIMIT = 1000
+
+/** remote.events `limit`: an integer in 1..1000. Missing falls back to the default; anything else non-numeric is rejected. */
+export function clampEventLimit(raw: unknown): number {
+  if (raw === undefined || raw === null) return EVENTS_DEFAULT_LIMIT
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN
+  if (!Number.isFinite(n)) throw new Error('limit must be a number')
+  return Math.min(EVENTS_MAX_LIMIT, Math.max(1, Math.trunc(n)))
+}
+
+function clampAfterSeq(raw: unknown): number {
+  if (raw === undefined || raw === null) return 0
+  const n = Number(raw)
+  if (!Number.isFinite(n)) throw new Error('afterSeq must be a number')
+  return Math.max(0, Math.trunc(n))
+}
+
+const CWD_FIELDS = ['cwd', 'workingDirectory', 'workDir', 'projectPath', 'folder'] as const
+const CWD_TTL_MS = 10 * 60_000
+const CWD_MISS_TTL_MS = 15_000
+
+/** An absolute directory from a session record, trying the field names a gateway might use. */
+export function extractCwd(entry: unknown): string | null {
+  if (!entry || typeof entry !== 'object') return null
+  const e = entry as Record<string, unknown>
+  for (const f of CWD_FIELDS) {
+    const v = e[f]
+    if (typeof v === 'string' && v.startsWith('/') && !v.includes('\0')) return v
+  }
+  return null
+}
+
+/** Find the session with `key` ("channel:chatType:chatId", or a `key` field) in a list and read its folder. */
+export function findSessionCwd(list: unknown, key: string): string | null {
+  if (!Array.isArray(list)) return null
+  for (const s of list as Array<Record<string, unknown>>) {
+    if (!s || typeof s !== 'object') continue
+    const k = typeof s.key === 'string' ? s.key : typeof s.sessionKey === 'string' ? s.sessionKey : `${String(s.channel)}:${String(s.chatType)}:${String(s.chatId)}`
+    if (k === key) return extractCwd(s)
+  }
+  return null
+}
+
 export class Bridge implements ConnectionHost {
   sodium!: Sodium
   hostIdentity!: KeyPair
@@ -277,6 +324,7 @@ export class Bridge implements ConnectionHost {
     this.gateway = new GatewayClient({
       socketPath: this.paths.gatewaySocket,
       token: readGatewayToken(this.paths),
+      readToken: () => readGatewayToken(this.paths),
       log: (m) => this.log(m),
     })
     this.gateway.on('ready', () => void this.onGatewayReady())
@@ -610,8 +658,62 @@ export class Bridge implements ConnectionHost {
     return res?.replayCount ?? 0
   }
 
+  /** Session folder per session key, so approvals can be judged "inside the project" without asking each time. */
+  private readonly cwdCache = new Map<string, { cwd: string | null; until: number }>()
+  private readonly ctxAttached = new WeakSet<object>()
+
+  private cachedCwd(key: string): string | null | undefined {
+    const hit = this.cwdCache.get(key)
+    return hit && hit.until > Date.now() ? hit.cwd : undefined
+  }
+
+  /** Look the session's folder up from the gateway (session list, then status). Null when it cannot be found. */
+  private async resolveSessionCwd(key: string): Promise<string | null> {
+    const cached = this.cachedCwd(key)
+    if (cached !== undefined) return cached
+    let cwd: string | null = null
+    for (const method of ['sessions.list', 'status'] as const) {
+      try {
+        const res = await this.gateway.rpc(method, {}, 3000)
+        cwd = findSessionCwd(method === 'status' ? (res as { sessions?: unknown })?.sessions : res, key)
+        if (cwd) break
+      } catch {
+        // gateway hiccup: try the next source, else stay unknown (the phone then fails closed)
+      }
+    }
+    this.cwdCache.set(key, { cwd, until: Date.now() + (cwd ? CWD_TTL_MS : CWD_MISS_TTL_MS) })
+    if (this.cwdCache.size > 500) for (const [k, v] of this.cwdCache) if (v.until <= Date.now()) this.cwdCache.delete(k)
+    return cwd
+  }
+
+  /** Add `cwd` (when known) and `home` to an approval payload. Never overwrites a cwd the gateway itself sent. */
+  private attachRiskContext(a: Record<string, unknown>, cwd: string | null): void {
+    if (typeof a.cwd !== 'string' || !a.cwd) {
+      if (cwd) a.cwd = cwd
+    }
+    a.home = homedir()
+  }
+
   private onGatewayEvent(name: string, data: unknown, seq?: number): void {
     const d = (data ?? {}) as Record<string, unknown>
+
+    // Approvals carry the session folder and home so the phone can tell an in-project write from one outside it.
+    // The folder may need a gateway lookup, so a first approval for a session is held until it resolves.
+    if (name === 'agent.tool_approval' && data && typeof data === 'object' && !this.ctxAttached.has(d)) {
+      const key = typeof d.sessionKey === 'string' ? d.sessionKey : null
+      const known = key ? this.cachedCwd(key) : null
+      if (known !== undefined) {
+        this.attachRiskContext(d, known)
+        this.ctxAttached.add(d)
+      } else {
+        void this.resolveSessionCwd(key!).then((cwd) => {
+          this.attachRiskContext(d, cwd)
+          this.ctxAttached.add(d)
+          this.onGatewayEvent(name, data, seq)
+        })
+        return
+      }
+    }
 
     // `agent.stream_batch` wraps N complete frames ({ event, data, seq? }), each
     // with its own seq and session. Unwrap so every inner event is logged,
@@ -744,7 +846,7 @@ export class Bridge implements ConnectionHost {
   private tryAutoApprove(d: Record<string, unknown>, deliver: () => void): boolean {
     const requestId = typeof d.requestId === 'string' ? d.requestId : ''
     if (!requestId || this.autoApproveFailed.has(requestId)) return false
-    const rule = findMatchingRule(this.store.listRules(), d.toolName, d.input, typeof d.blockedPath === 'string' ? { blockedPath: d.blockedPath } : {})
+    const rule = findMatchingRule(this.store.listRules(), d.toolName, d.input, { ...riskContextOf(d), home: homedir() })
     if (!rule) return false
     const tool = String(d.toolName).replace(/[\u0000-\u001f]/g, ' ').slice(0, 60)
     void this.gateway
@@ -771,6 +873,8 @@ export class Bridge implements ConnectionHost {
    * Never records prompt text or file contents; only method, ids and a short label.
    */
   auditRpc(conn: DeviceConnection, method: string, requestId: string | number | undefined, params: Record<string, unknown>): void {
+    // An answered approval must not get a trailing "still waiting" push (see PushNotifier.defer).
+    if ((method === 'tool.approve' || method === 'tool.deny') && typeof params.requestId === 'string') this.pusher?.resolveApproval(params.requestId)
     const isGitWrite = GIT_WRITE_RE.test(method)
     if (!AUDITED_METHODS.has(method) && !isGitWrite) return
     const str = (v: unknown): string | null => (typeof v === 'string' && v ? v.replace(/[\u0000-\u001f]/g, ' ').slice(0, 80) : null)
@@ -845,7 +949,12 @@ export class Bridge implements ConnectionHost {
   }
 
   snapshotFor(sessionKey: string): unknown | null {
-    return this.snapshots.get(sessionKey) ?? null
+    const snap = this.snapshots.get(sessionKey)
+    if (!snap) return null
+    if (!snap.pendingApproval) return snap
+    const pa = { ...(snap.pendingApproval as unknown as Record<string, unknown>) }
+    this.attachRiskContext(pa, this.cachedCwd(sessionKey) ?? null)
+    return { ...snap, pendingApproval: pa }
   }
 
   allowedRoots(): string[] {
@@ -870,7 +979,15 @@ export class Bridge implements ConnectionHost {
   }
 
   async callGateway(method: string, params: Record<string, unknown>): Promise<unknown> {
-    return this.gateway.rpc(method, params)
+    const res = await this.gateway.rpc(method, params)
+    if (method === 'tool.pending' && Array.isArray(res)) {
+      for (const p of res as Array<Record<string, unknown>>) {
+        if (!p || typeof p !== 'object') continue
+        const key = typeof p.sessionKey === 'string' ? p.sessionKey : null
+        this.attachRiskContext(p, key ? await this.resolveSessionCwd(key) : null)
+      }
+    }
+    return res
   }
 
   onClosed(conn: DeviceConnection): void {
@@ -1036,15 +1153,19 @@ export class Bridge implements ConnectionHost {
       }
 
       case 'remote.events': {
-        const after = Number(params.afterSeq ?? 0)
-        const limit = Math.min(Number(params.limit ?? 200), 1000)
+        const after = clampAfterSeq(params.afterSeq)
+        const limit = clampEventLimit(params.limit)
         const keys = Array.isArray(params.sessionKeys) ? (params.sessionKeys as string[]) : undefined
-        return this.store.eventsSince(after, limit, keys).map((r) => ({
-          seq: r.seq,
-          event: r.event,
-          sessionKey: r.sessionKey,
-          data: JSON.parse(r.data),
-        }))
+        // Same gate as live delivery: an approval event needs `approvals` as well as `sessions`.
+        return this.store
+          .eventsSince(after, limit, keys)
+          .filter((r) => canReceiveEvent(r.event, r.sessionKey, conn.scopes))
+          .map((r) => ({
+            seq: r.seq,
+            event: r.event,
+            sessionKey: r.sessionKey,
+            data: JSON.parse(r.data),
+          }))
       }
 
       default:

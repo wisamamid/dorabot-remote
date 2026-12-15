@@ -8,7 +8,7 @@
  * arrives (the watch's word that something is routine is never trusted), and a risky approval is never
  * actionable from the wrist: it needs Face ID on the phone.
  */
-import type { StoredSession } from '@dorabot-remote/protocol'
+import { riskContextOf, type StoredSession } from '@dorabot-remote/protocol'
 import { authLevelFor } from './approval-auth.js'
 import { actionable, type InboxItem } from './inbox.js'
 import { sessionLabel } from './sessionName.js'
@@ -55,7 +55,7 @@ export function summarizeInput(input: Record<string, unknown> | undefined | null
 export function isRiskyApproval(item: InboxItem): boolean {
   const a = item.approval
   if (!a) return true
-  return authLevelFor(a.toolName, a.input, a.blockedPath ? { blockedPath: a.blockedPath } : {}) === 'fresh'
+  return authLevelFor(a.toolName, a.input, riskContextOf(a)) === 'fresh'
 }
 
 /** Which request id a watch row acts on (the id the gateway knows it by). */
