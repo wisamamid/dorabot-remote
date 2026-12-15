@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+## Build 14 (202612150921) - 2026-12-15
+
+Code-review release: device permissions enforced on event replay, a fixed outside-folder approval check, stricter shell and relay guards, and approval push and backfill reliability fixes.
+
 ### Security
 
 - Event replay, backfill and live forwarding now respect a device's permissions: session events need the sessions permission, approval events also need approvals, time-limited permissions stop applying the moment they lapse, and a permission change drops subscriptions the device can no longer use
