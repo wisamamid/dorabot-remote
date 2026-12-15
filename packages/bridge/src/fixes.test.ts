@@ -303,7 +303,7 @@ describe('approvals carry the session folder and home', () => {
     gateway.overrides.delete('sessions.list')
   })
 
-  it('keeps cwd unknown (phone fails closed) when the gateway does not expose it, but still sends home', async () => {
+  it('keeps cwd unknown (phone treats it as routine) when the gateway does not expose it, but still sends home', async () => {
     const { c, ev } = await connect(await pair(['sessions', 'approvals']))
     await c.rpc('sessions.subscribe', { sessionKeys: ['desktop:dm:nocwd'] })
     gateway.push('agent.tool_approval', approval('desktop:dm:nocwd', 'r-nocwd'))

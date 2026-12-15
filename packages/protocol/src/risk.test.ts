@@ -87,12 +87,16 @@ describe('assessRisk: file writes', () => {
     expect(w('../x.ts', ctx).risky).toBe(true)
     expect(w('~/notes.md', ctx).risky).toBe(true)
   })
-  it('fails closed when the cwd is unknown: absolute and relative writes are risky', () => {
-    expect(w('/Users/me/proj/src/a.ts').risky).toBe(true)
-    expect(w('src/a.ts').risky).toBe(true)
-    expect(w('~/x.md').risky).toBe(true)
-    expect(w('src/a.ts', { cwd: 'relative/cwd' }).risky).toBe(true)
-    expect(w('/Users/me/proj/src/a.ts').reasons.join()).toMatch(/session folder unknown/)
+  it('treats writes as routine when the cwd is unknown, but credential and system paths stay risky', () => {
+    expect(w('/Users/me/proj/src/a.ts').risky).toBe(false)
+    expect(w('src/a.ts').risky).toBe(false)
+    expect(w('~/x.md').risky).toBe(false)
+    expect(w('src/a.ts', { cwd: 'relative/cwd' }).risky).toBe(false)
+    expect(w('/Users/me/.ssh/authorized_keys').risky).toBe(true)
+    expect(w('/Users/me/.aws/credentials').risky).toBe(true)
+    expect(w('~/.ssh/config').risky).toBe(true)
+    expect(w('/Users/me/Library/Keychains/login.keychain-db').risky).toBe(true)
+    expect(w('/etc/hosts').risky).toBe(true)
   })
   it('riskContextOf reads cwd, home and blockedPath from an approval and ignores junk', () => {
     const ctx = riskContextOf({ cwd: '/Users/me/proj', home: '/Users/me', blockedPath: '/x' })
@@ -128,8 +132,9 @@ describe('always-allow rules', () => {
     expect(ruleMatches({ kind: 'exact', toolName: 'Bash', command: 'npm test' }, 'Bash', { command: 'npm test; rm -rf /' })).toBe(false)
     const ctx = { cwd: '/Users/me/proj', home: '/Users/me' }
     expect(ruleMatches({ kind: 'tool', toolName: 'Write' }, 'Write', { file_path: 'a.ts', content: 'x' }, ctx)).toBe(true)
-    // Unknown session folder: never auto-covered.
-    expect(ruleMatches({ kind: 'tool', toolName: 'Write' }, 'Write', { file_path: 'a.ts', content: 'x' })).toBe(false)
+    // Unknown session folder: routine, so it can be covered.
+    expect(ruleMatches({ kind: 'tool', toolName: 'Write' }, 'Write', { file_path: 'a.ts', content: 'x' })).toBe(true)
+    expect(ruleMatches({ kind: 'tool', toolName: 'Write' }, 'Write', { file_path: '/Users/me/.ssh/config', content: 'x' })).toBe(false)
     expect(ruleMatches({ kind: 'tool', toolName: 'Write' }, 'Write', { file_path: '/Users/me/.zshrc', content: 'x' }, ctx)).toBe(false)
     expect(ruleMatches({ kind: 'tool', toolName: 'Write' }, 'Edit', {})).toBe(false)
     // A tool rule can never be bent into covering Bash.

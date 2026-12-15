@@ -136,9 +136,9 @@ describe('notification approve of a file write uses the approval cwd', () => {
     await runDecision(route, deps)
     return fresh
   }
-  it('asks for a fresh Face ID when the write is outside the session folder, or the folder is unknown', async () => {
+  it('asks for a fresh Face ID when the write is outside the session folder, ; routine when the folder is unknown', async () => {
     expect(await run({ cwd: '/Users/me/proj' })).toBe(1)
-    expect(await run({})).toBe(1)
+    expect(await run({})).toBe(0)
     expect(await run({ cwd: '/Users/me/other' })).toBe(0)
   })
 })

@@ -23,7 +23,7 @@ export interface RiskContext {
   blockedPath?: string
 }
 
-/** Build a RiskContext from an approval payload (fields the gateway did not send stay unknown, which fails closed). */
+/** Build a RiskContext from an approval payload (fields the gateway did not send stay unknown; an unknown cwd skips the outside-folder check). */
 export function riskContextOf(a: { cwd?: unknown; home?: unknown; blockedPath?: unknown } | null | undefined): RiskContext {
   const ctx: RiskContext = {}
   if (typeof a?.cwd === 'string' && a.cwd) ctx.cwd = a.cwd
@@ -144,10 +144,11 @@ function assessWritePath(path: string, ctx: RiskContext): string[] {
     reasons.push('Writes to a system folder')
     return reasons
   }
-  // Fail closed: without a usable session folder the target cannot be shown to be inside it.
+  if (segs.some((s) => /^Keychains?$/i.test(s) || /\.keychain(?:-db)?$/i.test(s))) reasons.push('Writes to the macOS keychain')
+  // The outside-folder check applies only when the session folder is known. Stock dorabot does not report one,
+  // so an unknown folder is routine; credential and system paths above stay risky either way.
   const cwd = ctx.cwd ? normalize(ctx.cwd, undefined, ctx.home) : null
-  if (!cwd) reasons.push('Writes outside the session folder (session folder unknown)')
-  else if (!abs || !within(abs, cwd)) reasons.push('Writes outside the session folder')
+  if (cwd && (!abs || !within(abs, cwd))) reasons.push('Writes outside the session folder')
   return reasons
 }
 
