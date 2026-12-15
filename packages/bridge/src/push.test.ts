@@ -148,6 +148,24 @@ describe('push triggers', () => {
     }
   })
 
+  it('cancels the trailing push when the approval is resolved elsewhere (gateway event)', async () => {
+    vi.useFakeTimers()
+    try {
+      const s = setup()
+      s.device()
+      await s.fire('agent.tool_approval', { requestId: 'a1' })
+      s.tick(5_000)
+      await s.fire('agent.tool_approval', { requestId: 'a2' })
+      await s.fire('agent.tool_approval_resolved', { requestId: 'a2' })
+      s.tick(25_000)
+      vi.advanceTimersByTime(60_000)
+      await vi.runOnlyPendingTimersAsync()
+      expect(s.calls.map((c) => bodyOf(c).rid)).toEqual(['a1'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('does not send the trailing push to a device that connected in the meantime', async () => {
     vi.useFakeTimers()
     try {

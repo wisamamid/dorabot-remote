@@ -699,6 +699,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }): React
     await writeChain.current
     await storage.set(PAIRINGS_KEY, JSON.stringify(next))
     // A fresh pairing (new device identity) starts with no cursor and no cached state for that Mac.
+    cursorWriter().forget(record.hostId)
     await storage.remove(cursorKey(record.hostId)).catch(() => {})
     caches.current.drop(record.hostId)
     setAdding(false)
@@ -752,6 +753,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }): React
     if (next.pairings.length === 0) void clearAllPushKeys()
     caches.current.drop(p.hostId)
     await removeLegacyIfMatches(storage, p.hostId)
+    cursorWriter().forget(p.hostId)
     await storage.remove(cursorKey(p.hostId)).catch(() => {})
     await writeChain.current
     if (next.pairings.length === 0) await storage.remove(PAIRINGS_KEY)

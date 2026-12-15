@@ -62,6 +62,12 @@ export class PushNotifier {
     const sessionKey = typeof d.sessionKey === 'string' ? d.sessionKey : ''
     if (sessionKey && name.startsWith('agent.') && name !== 'agent.result' && name !== 'agent.error') this.trackRun(sessionKey, name, d, ts)
 
+    // Answered anywhere (desktop, another phone, timeout): its trailing push is stale.
+    if (name === 'agent.tool_approval_resolved') {
+      if (typeof d.requestId === 'string' && d.requestId) this.resolveApproval(d.requestId.slice(0, 128))
+      return []
+    }
+
     let kind: PushKind
     let rid: string
     switch (name) {

@@ -16,6 +16,8 @@ export interface CursorWriterOptions {
 export interface CursorWriter {
   note(hostId: string, seq: number): void
   flush(): void
+  /** Drop everything held for a host (unpair or re-pair): nothing may be written for it afterwards, and its high-water mark resets. */
+  forget(hostId: string): void
 }
 
 export function createCursorWriter(opts: CursorWriterOptions): CursorWriter {
@@ -52,6 +54,10 @@ export function createCursorWriter(opts: CursorWriterOptions): CursorWriter {
       if (timer !== null) clearT(timer)
       timer = null
       writeDirty()
+    },
+    forget(hostId) {
+      latest.delete(hostId)
+      written.delete(hostId)
     },
   }
 }

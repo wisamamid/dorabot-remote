@@ -89,4 +89,15 @@ describe('createCursorWriter', () => {
     expect(s.writes).toEqual(expect.arrayContaining([['a', 5], ['b', 9]]))
     expect(s.writes).toHaveLength(2)
   })
+
+  it('forget drops pending writes and resets the high-water mark for that host', () => {
+    const { w, writes, advance } = setup()
+    w.note('h', 500)
+    w.forget('h')
+    advance(5000)
+    expect(writes).toEqual([])
+    w.note('h', 3)
+    advance(5000)
+    expect(writes).toEqual([['h', 3]])
+  })
 })
