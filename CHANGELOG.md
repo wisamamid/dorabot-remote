@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Security
 
 - Event replay, backfill and live forwarding now respect a device's permissions: session events need the sessions permission, approval events also need approvals, time-limited permissions stop applying the moment they lapse, and a permission change drops subscriptions the device can no longer use
-- Approval risk check: writes outside the session folder are now actually detected (the session folder and home are read from the approval), and when the folder is unknown a file write is treated as risky and asks for Face ID. Side effect: file writes from a notification or an always-allow rule need the folder to be known
+- Approval risk check: writes outside the session folder are now actually detected. The Mac bridge looks up each session's folder from the gateway (cached per session) and attaches it, with the home folder, to approvals before they are sent to the phone; if the folder cannot be found, a file write is treated as risky and asks for Face ID
 - Approval risk check: flags curl/wget calls built from `$(...)`, backticks or variables (a way to smuggle files out in a URL), commands touching credentials (~/.ssh, .aws, .gnupg, keychains, SSH keys, .netrc, .p12/.pfx), and `security`, `launchctl`, `crontab` and `osascript`
 - remote.events now limits `limit` to a whole number from 1 to 1000 and rejects non-numeric values
 - App lock fails closed: if the lock setting cannot be read from secure storage (error or timeout), the app stays locked
