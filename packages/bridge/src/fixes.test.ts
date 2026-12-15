@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { RemoteClient, decodePairingPayload, pairWithHost, type PairResult } from '@dorabot-remote/protocol'
 import { WebSocket } from 'ws'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { Bridge } from './bridge.js'
+import { Bridge, extractCwd, findSessionCwd } from './bridge.js'
 import { loadControlSecret } from './control-auth.js'
 import { DeviceConnection } from './connection.js'
 import { FakeGateway } from '../test/fake-gateway.js'
@@ -149,6 +149,7 @@ describe('fresh device and dedupe', () => {
     const ws = { on() {}, close() {}, send() {} } as never
     const conn = new DeviceConnection(ws, { onClosed() {} } as never, 'x') as any
     conn.send = (e: unknown) => sent.push(e)
+    conn.device = { scopes: ['sessions'], scopeExpiry: {} }
     conn.deliver('a', {}, 5, 'k')
     conn.deliver('a', {}, 5, 'k')
     conn.deliver('a', {}, 4, 'k')
@@ -271,5 +272,45 @@ describe('host naming', () => {
     if (existsSync('/Applications/dorabot.app/Contents/Info.plist')) {
       expect(readDorabotVersion(paths)).toMatch(/^\d+\.\d+/)
     }
+  })
+})
+
+describe('approvals carry the session folder and home', () => {
+  const approval = (sessionKey: string, requestId: string) => ({ sessionKey, requestId, toolName: 'Write', input: { file_path: '/Users/me/proj/a.ts', content: 'x' }, timestamp: Date.now() })
+
+  it('extractCwd / findSessionCwd read an absolute folder and ignore junk', () => {
+    expect(extractCwd({ cwd: '/Users/me/proj' })).toBe('/Users/me/proj')
+    expect(extractCwd({ workingDirectory: '/a/b' })).toBe('/a/b')
+    expect(extractCwd({ cwd: 'relative' })).toBeNull()
+    expect(extractCwd(null)).toBeNull()
+    const list = [{ channel: 'desktop', chatType: 'dm', chatId: 'x', cwd: '/p/x' }, { key: 'desktop:dm:y', projectPath: '/p/y' }]
+    expect(findSessionCwd(list, 'desktop:dm:x')).toBe('/p/x')
+    expect(findSessionCwd(list, 'desktop:dm:y')).toBe('/p/y')
+    expect(findSessionCwd(list, 'desktop:dm:z')).toBeNull()
+    expect(findSessionCwd('nope', 'k')).toBeNull()
+  })
+
+  it('attaches cwd from the gateway session list, plus the Mac home, before the phone sees it', async () => {
+    gateway.overrides.set('sessions.list', [{ id: 's9', channel: 'desktop', chatType: 'dm', chatId: 'cwd1', cwd: '/Users/me/proj' }])
+    const { c, ev } = await connect(await pair(['sessions', 'approvals']))
+    await c.rpc('sessions.subscribe', { sessionKeys: ['desktop:dm:cwd1'] })
+    gateway.push('agent.tool_approval', approval('desktop:dm:cwd1', 'r-cwd1'))
+    await wait(400)
+    const got = ev.find((e) => e.event === 'agent.tool_approval')
+    expect(got?.data.cwd).toBe('/Users/me/proj')
+    expect(got?.data.home).toBe(homedir())
+    c.disconnect()
+    gateway.overrides.delete('sessions.list')
+  })
+
+  it('keeps cwd unknown (phone fails closed) when the gateway does not expose it, but still sends home', async () => {
+    const { c, ev } = await connect(await pair(['sessions', 'approvals']))
+    await c.rpc('sessions.subscribe', { sessionKeys: ['desktop:dm:nocwd'] })
+    gateway.push('agent.tool_approval', approval('desktop:dm:nocwd', 'r-nocwd'))
+    await wait(400)
+    const got = ev.filter((e) => e.event === 'agent.tool_approval').pop()
+    expect(got?.data.cwd).toBeUndefined()
+    expect(got?.data.home).toBe(homedir())
+    c.disconnect()
   })
 })

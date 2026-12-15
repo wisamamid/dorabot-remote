@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isMethodAllowed, isValidScope, methodsForScopes, denialReason } from './policy.js'
+import { activeScopes, isMethodAllowed, isValidScope, methodsForScopes, denialReason, scopesForEvent } from './policy.js'
 import { SCOPES, SCOPE_DEFAULTS, SCOPE_LABELS, SCOPE_DESCRIPTIONS, type Scope } from './wire.js'
 
 const only = (scope: Scope): Scope[] => [scope]
@@ -140,5 +140,30 @@ describe('rules policy', () => {
       expect(isMethodAllowed(m, ['approvals'])).toBe(true)
       expect(isMethodAllowed(m, ['sessions', 'chat'])).toBe(false)
     }
+  })
+})
+
+describe('event scopes', () => {
+  it('session events need sessions; approval events also need approvals', () => {
+    expect(scopesForEvent('agent.message', 'k')).toEqual(['sessions'])
+    expect(scopesForEvent('agent.tool_approval', 'k')).toEqual(['sessions', 'approvals'])
+    expect(scopesForEvent('agent.tool_approval_resolved', null)).toEqual(['sessions', 'approvals'])
+    expect(scopesForEvent('status.update', null)).toEqual([])
+  })
+  it('activeScopes drops scopes whose deadline has passed', () => {
+    expect(activeScopes(['sessions', 'terminal'], { terminal: 100 }, 200)).toEqual(['sessions'])
+    expect(activeScopes(['sessions', 'terminal'], { terminal: 300 }, 200)).toEqual(['sessions', 'terminal'])
+    expect(activeScopes(['sessions'], undefined)).toEqual(['sessions'])
+  })
+})
+
+import { canReceiveEvent } from './policy.js'
+describe('canReceiveEvent (remote.events filter)', () => {
+  it('hides approval events from a sessions-only device', () => {
+    expect(canReceiveEvent('agent.tool_approval', 'k', ['sessions'])).toBe(false)
+    expect(canReceiveEvent('agent.tool_approval_resolved', 'k', ['sessions'])).toBe(false)
+    expect(canReceiveEvent('agent.message', 'k', ['sessions'])).toBe(true)
+    expect(canReceiveEvent('agent.tool_approval', 'k', ['sessions', 'approvals'])).toBe(true)
+    expect(canReceiveEvent('agent.message', 'k', ['approvals'])).toBe(false)
   })
 })

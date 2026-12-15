@@ -283,3 +283,30 @@ export function denialReason(method: string, scopes: readonly Scope[]): string {
  * it is handled explicitly in the connection layer, never by the generic fan-out.
  */
 export const NEVER_FORWARD_EVENTS = new Set(['shell.data', 'gateway.telemetry', 'whatsapp.qr', 'provider.oauth_url'])
+
+/** Session events that expose pending or resolved tool approvals. A device needs `approvals` as well as `sessions` for these. */
+export const APPROVAL_EVENTS: ReadonlySet<string> = new Set(['agent.tool_approval', 'agent.tool_approval_resolved'])
+
+/**
+ * Scopes a device must hold (all of them) to be sent this event. Session-keyed events need `sessions`;
+ * approval events additionally need `approvals`. Everything else is not scope-gated here.
+ */
+export function scopesForEvent(event: string, sessionKey: string | null | undefined): Scope[] {
+  const need: Scope[] = []
+  if (sessionKey) need.push('sessions')
+  if (APPROVAL_EVENTS.has(event)) {
+    if (!need.includes('sessions')) need.push('sessions')
+    need.push('approvals')
+  }
+  return need
+}
+
+/** Scopes that are in force at `now`: a scope with a lapsed deadline in `expiry` is not granted. */
+export function activeScopes(scopes: readonly Scope[], expiry: Record<string, number> | undefined | null, now = Date.now()): Scope[] {
+  return scopes.filter((s) => { const at = expiry?.[s]; return at === undefined || at > now })
+}
+
+/** True when a device holding `scopes` may be sent (or replayed) this event. */
+export function canReceiveEvent(event: string, sessionKey: string | null | undefined, scopes: readonly Scope[]): boolean {
+  return scopesForEvent(event, sessionKey).every((s) => scopes.includes(s))
+}

@@ -8,6 +8,8 @@
  * object loses its memory, so everything that must survive (role, connId, authed)
  * lives in the socket attachment. Per-device rate buckets stay in memory on
  * purpose: they only reset after a quiet period, which is when it does not matter.
+ * The push replay guard and push rate window are the exception: they are security
+ * state, so they live in Durable Object storage.
  */
 import { DurableObject } from 'cloudflare:workers'
 import {
@@ -26,7 +28,7 @@ import {
   RELAY_TOKEN_RE,
   verifyChallenge,
 } from '@dorabot-remote/protocol'
-import { LIMITS, SlidingWindow, TokenBucket } from './limits.js'
+import { LIMITS, TokenBucket } from './limits.js'
 import type { Env } from './index.js'
 
 type HostAtt = { role: 'host'; rid: string; n: string; authed: boolean; t0: number; /** auth time; liveness floor until the first heartbeat. */ seen?: number }
@@ -61,6 +63,8 @@ interface Access {
   enforce: boolean
 }
 const ACCESS_KEY = 'access'
+const PUSH_HITS_KEY = 'push:hits'
+const DEDUPE_PREFIX = 'pd:'
 
 const OPEN = 1
 /** A host that has not heartbeat (bridge sends every 15s) for this long is a zombie link. */
@@ -94,10 +98,8 @@ function rejectSoon(ws: WebSocket, code: number, reason: string): void {
 
 export class Room extends DurableObject<Env> {
   private buckets = new Map<number, TokenBucket>()
-  private pushWindow = new SlidingWindow(LIMITS.pushPerMinute, LIMITS.pushWindowMs)
   private access: Access = { tokens: [], tickets: {}, used: {}, enforce: false }
   private ipHits = new Map<string, number[]>()
-  private dedupe = new Map<string, number>()
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -122,13 +124,13 @@ export class Room extends DurableObject<Env> {
     const [, route, relayId] = m as unknown as [string, string, string]
 
     if (route === 'rate') {
-      return new Response(null, { status: this.pushWindow.allow() ? 204 : 429 })
+      return new Response(null, { status: (await this.pushAllow()) ? 204 : 429 })
     }
     if (route === 'dedupe') {
       // Internal (from the push handler): first sight of a key within the window is 204, a repeat is 409.
       const { k, forget } = (await request.json().catch(() => ({}))) as { k?: string; forget?: boolean }
       if (typeof k !== 'string' || k.length === 0 || k.length > 128) return new Response(null, { status: 400 })
-      return new Response(null, { status: this.pushDedupe(k, !!forget) })
+      return new Response(null, { status: await this.pushDedupe(k, !!forget) })
     }
     if (request.headers.get('Upgrade') !== 'websocket') return new Response('expected websocket', { status: 426 })
 
@@ -152,17 +154,48 @@ export class Room extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client, headers })
   }
 
-  private pushDedupe(key: string, forget: boolean): number {
+  /**
+   * Push send budget. Persisted in Durable Object storage: a hibernated or evicted object loses its
+   * memory, which would otherwise reset the window and allow a burst after every wake.
+   */
+  private async pushAllow(): Promise<boolean> {
     const now = Date.now()
+    const hits = ((await this.ctx.storage.get<number[]>(PUSH_HITS_KEY)) ?? []).filter((t) => now - t < LIMITS.pushWindowMs)
+    if (hits.length >= LIMITS.pushPerMinute) {
+      await this.ctx.storage.put(PUSH_HITS_KEY, hits)
+      return false
+    }
+    hits.push(now)
+    await this.ctx.storage.put(PUSH_HITS_KEY, hits)
+    return true
+  }
+
+  /**
+   * Replay guard for signed pushes. Seen keys live in Durable Object storage (`pd:<key>` -> expiry), so a
+   * signed push cannot be replayed just because the object hibernated. Expired entries are removed on each call.
+   */
+  private async pushDedupe(key: string, forget: boolean): Promise<number> {
+    const now = Date.now()
+    const storageKey = DEDUPE_PREFIX + key
     if (forget) {
-      this.dedupe.delete(key)
+      await this.ctx.storage.delete(storageKey)
       return 204
     }
-    for (const [k, exp] of this.dedupe) if (exp <= now) this.dedupe.delete(k)
-    if (this.dedupe.has(key)) return 409
-    // Over capacity: drop the oldest (Map keeps insertion order) rather than refuse real pushes.
-    while (this.dedupe.size >= LIMITS.pushDedupeMax) this.dedupe.delete(this.dedupe.keys().next().value as string)
-    this.dedupe.set(key, now + LIMITS.pushDedupeMs)
+    const all = await this.ctx.storage.list<number>({ prefix: DEDUPE_PREFIX, limit: LIMITS.pushDedupeMax + 1 })
+    const expired: string[] = []
+    const live: Array<[string, number]> = []
+    for (const [k, exp] of all) {
+      if (typeof exp !== 'number' || exp <= now) expired.push(k)
+      else live.push([k, exp])
+    }
+    if (expired.length > 0) await this.ctx.storage.delete(expired)
+    if (live.some(([k]) => k === storageKey)) return 409
+    // Over capacity: drop the soonest-to-expire rather than refuse real pushes.
+    if (live.length >= LIMITS.pushDedupeMax) {
+      live.sort((x, y) => x[1] - y[1])
+      await this.ctx.storage.delete(live.slice(0, live.length - LIMITS.pushDedupeMax + 1).map(([k]) => k))
+    }
+    await this.ctx.storage.put(storageKey, now + LIMITS.pushDedupeMs)
     return 204
   }
 

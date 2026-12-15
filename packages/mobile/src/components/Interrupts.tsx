@@ -6,7 +6,7 @@ import type {
   PendingQuestion,
   RiskAssessment,
 } from '@dorabot-remote/protocol'
-import { assessRisk } from '@dorabot-remote/protocol'
+import { assessRisk, riskContextOf } from '@dorabot-remote/protocol'
 import { useEffect, useState, type ReactNode } from 'react'
 import { requireApprovalAuth, requireFreshAuth } from '../lib/approval-auth.js'
 import { alwaysAllowOffer, ruleParams } from '../lib/always-allow.js'
@@ -40,7 +40,7 @@ import { Button, Card, cx } from './ui.js'
  * so the phone and bridge agree. Decides the badge, the second tap and the fresh Face ID.
  */
 export function assessApproval(approval: PendingApproval): RiskAssessment {
-  return assessRisk(approval.toolName, approval.input, approval.blockedPath ? { blockedPath: approval.blockedPath } : {})
+  return assessRisk(approval.toolName, approval.input, riskContextOf(approval))
 }
 
 export function looksDestructive(approval: PendingApproval): boolean {
@@ -80,7 +80,7 @@ export function ApprovalCard({
   const risky = assessment.risky
   const conn = useConnection()
   // Never for risky inputs, never tool-wide for Bash (the offer is the exact command only).
-  const offer = conn.can('remote.rules.add') ? alwaysAllowOffer(approval.toolName, approval.input, approval.blockedPath ? { blockedPath: approval.blockedPath } : {}) : null
+  const offer = conn.can('remote.rules.add') ? alwaysAllowOffer(approval.toolName, approval.input, riskContextOf(approval)) : null
   const [ruleSheet, setRuleSheet] = useState(false)
   const [ruleBusy, setRuleBusy] = useState(false)
   const [ruleError, setRuleError] = useState<string | null>(null)
@@ -139,7 +139,7 @@ export function ApprovalCard({
     setBusy('approve')
     try {
       // Risky: Face ID / passcode right now, every time. Routine: straight through.
-      const refused = await requireApprovalAuth(approval.toolName, effective.input, approval.blockedPath ? { blockedPath: approval.blockedPath } : {})
+      const refused = await requireApprovalAuth(approval.toolName, effective.input, riskContextOf(approval))
       if (refused) {
         setError(refused)
         setConfirming(false)

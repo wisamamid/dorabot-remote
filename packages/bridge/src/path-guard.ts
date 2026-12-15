@@ -85,6 +85,9 @@ function sensitiveSegment(path: string): boolean {
     if (s.startsWith('.env')) return true
     if (s.endsWith('.pem') || s.endsWith('.p8') || s.endsWith('.key')) return true
     if (s === '.ssh' || s === '.aws' || s === '.gnupg' || s === '.git-credentials') return true
+    if (/^id_(?:rsa|ed25519|ecdsa|dsa)/.test(s)) return true
+    if (s.endsWith('.p12') || s.endsWith('.pfx')) return true
+    if (s.startsWith('credentials')) return true
     if (s === '.netrc' || s === '.npmrc' || s === '.pypirc') return true
     if (s.endsWith('_history')) return true
     // Remote URLs in .git/config often embed tokens.

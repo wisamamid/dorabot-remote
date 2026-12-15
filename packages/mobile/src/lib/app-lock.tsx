@@ -23,6 +23,27 @@ export function shouldLock(enabled: boolean, hiddenAt: number | null, now: numbe
   return enabled && hiddenAt !== null && now - hiddenAt > graceMs
 }
 
+export const LOCK_READ_TIMEOUT_MS = 5000
+
+/**
+ * Whether the app lock is on, from the stored flag. Fails closed: if the read errors or does not answer in
+ * time the lock is treated as ON, so a storage hiccup can never open the app without Face ID.
+ */
+export async function readLockEnabled(get: () => Promise<string | null>, timeoutMs = LOCK_READ_TIMEOUT_MS): Promise<boolean> {
+  try {
+    const v = await new Promise<string | null>((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('timeout')), timeoutMs)
+      get().then(
+        (x) => (clearTimeout(t), resolve(x)),
+        (e) => (clearTimeout(t), reject(e)),
+      )
+    })
+    return v === '1'
+  } catch {
+    return true
+  }
+}
+
 interface AppLockValue {
   /** The lock is available on this platform (native only). */
   supported: boolean
@@ -58,12 +79,11 @@ export function AppLockProvider({ children }: { children: ReactNode }): ReactNod
   useEffect(() => {
     if (!isNative) return
     let alive = true
-    void storage
-      .get(KEY)
-      .catch(() => null)
-      .then((v) => {
+    // Fail closed: if the setting cannot be read (error or timeout), assume the lock is ON. Reading
+    // "off" here would let a storage hiccup open the app without Face ID.
+    void readLockEnabled(() => storage.get(KEY))
+      .then((on) => {
         if (!alive) return
-        const on = v === '1'
         setEnabledState(on)
         setLocked(on)
         setLoaded(true)
