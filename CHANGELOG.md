@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+### Fixed
+
+- A second approval within 30 seconds of the first is no longer dropped from push notifications; it gets one trailing push when the window ends, unless it was answered first
+- Subscribing to a long session now backfills its whole history instead of stopping at the first 1000 events
+- The bridge re-reads the gateway token after an auth failure, so a rotated token no longer needs a bridge restart
+- The phone no longer disconnects when the Face ID sheet or Control Center briefly makes the app inactive; it waits 3 seconds before closing the connection
+- The phone saves its resume cursor at most once a second (and on background) instead of on every event
+
 ## Build 13 (202610261054) - 2026-10-26
 
 Big security and convenience release: richer approvals, a lost-phone lockdown, Apple Watch, widgets, a share extension and an Android app.
