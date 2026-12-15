@@ -1,4 +1,5 @@
 import { isRelayId } from '@dorabot-remote/protocol'
+import { guardRoomRequest } from './guard.js'
 import { handlePush } from './push.js'
 import { Room } from './room.js'
 
@@ -13,6 +14,8 @@ export interface Env {
   APNS_TOPIC?: string
   /** Test seam: how long a host may go without a heartbeat before it is stale. Default 45s. */
   HOST_STALE_MS?: string
+  /** Test seam: distinct room ids one IP may open per minute at the Worker (default 30). */
+  GUARD_ROOMS_PER_WINDOW?: string
 }
 
 export { Room }
@@ -30,6 +33,12 @@ export default {
     // Validate before touching a Durable Object: every distinct name is a new room.
     if (!isRelayId(relayId)) return new Response('not found', { status: 404 })
 
+    // Cheap checks before a Room can be created (see guard.ts for why this is not authentication).
+    if (route !== 'push') {
+      const refused = guardRoomRequest(request, relayId, Date.now(), Number(env.GUARD_ROOMS_PER_WINDOW) > 0 ? Number(env.GUARD_ROOMS_PER_WINDOW) : undefined)
+      if (refused) return refused
+    }
+
     const stub = env.ROOM.get(env.ROOM.idFromName(relayId))
 
     if (route === 'push') {
@@ -44,7 +53,6 @@ export default {
       })
     }
 
-    if (request.method !== 'GET') return new Response('method not allowed', { status: 405 })
     return stub.fetch(request)
   },
 } satisfies ExportedHandler<Env>

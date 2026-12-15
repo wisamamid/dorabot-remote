@@ -4,7 +4,7 @@ import { chacha20poly1305 } from '@noble/ciphers/chacha.js'
 import { b64ToBytes, bytesToB64, generatePushKey } from './push-crypto.js'
 import { pushKeyId } from './push-keys.js'
 import { recentlyAuthed } from './biometric.js'
-import { APPLOCK_KEY, LOCK_GRACE_MS, shouldLock } from './app-lock.js'
+import { APPLOCK_KEY, LOCK_GRACE_MS, readLockEnabled, shouldLock } from './app-lock.js'
 import { SECRET_KEY } from './platform.js'
 
 describe('routePushAction', () => {
@@ -121,6 +121,37 @@ describe('staleDelivered', () => {
       { id: '5', data: {} },
     ]
     expect(staleDelivered(d, new Set(['live'])).map((n) => n.id)).toEqual(['2', '3'])
+  })
+})
+
+describe('notification approve of a file write uses the approval cwd', () => {
+  const route = { type: 'decide', decision: 'approve', rid: 'w1' } as const
+  const run = async (entry: Record<string, unknown>) => {
+    let fresh = 0
+    const deps = {
+      verify: async () => 'ok' as const,
+      verifyFresh: async () => (fresh++, 'ok' as const),
+      rpc: async (m: string) => (m === 'tool.pending' ? [{ requestId: 'w1', toolName: 'Write', input: { file_path: '/Users/me/other/a.ts', content: 'x' }, ...entry }] : {}),
+    }
+    await runDecision(route, deps)
+    return fresh
+  }
+  it('asks for a fresh Face ID when the write is outside the session folder, or the folder is unknown', async () => {
+    expect(await run({ cwd: '/Users/me/proj' })).toBe(1)
+    expect(await run({})).toBe(1)
+    expect(await run({ cwd: '/Users/me/other' })).toBe(0)
+  })
+})
+
+describe('app lock fails closed', () => {
+  it('is on when the stored flag is 1, off when absent or 0', async () => {
+    expect(await readLockEnabled(async () => '1')).toBe(true)
+    expect(await readLockEnabled(async () => null)).toBe(false)
+    expect(await readLockEnabled(async () => '0')).toBe(false)
+  })
+  it('is ON when the read throws or never answers', async () => {
+    expect(await readLockEnabled(async () => { throw new Error('keychain unavailable') })).toBe(true)
+    expect(await readLockEnabled(() => new Promise<string | null>(() => {}), 20)).toBe(true)
   })
 })
 
