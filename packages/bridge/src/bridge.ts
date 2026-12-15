@@ -1,3 +1,4 @@
+import { homedir } from 'node:os'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from 'node:http'
 import { execFile } from 'node:child_process'
@@ -8,6 +9,7 @@ import {
   SCOPES,
   SCOPE_DEFAULTS,
   encodePairingPayload,
+  riskContextOf,
   fingerprint,
   fromB64,
   deriveRelayToken,
@@ -150,6 +152,24 @@ export interface BridgeOptions {
 
 /** How long a rule-add nonce stays valid after it is issued. */
 const RULE_CHALLENGE_MS = 60_000
+
+const EVENTS_DEFAULT_LIMIT = 200
+const EVENTS_MAX_LIMIT = 1000
+
+/** remote.events `limit`: an integer in 1..1000. Missing falls back to the default; anything else non-numeric is rejected. */
+export function clampEventLimit(raw: unknown): number {
+  if (raw === undefined || raw === null) return EVENTS_DEFAULT_LIMIT
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN
+  if (!Number.isFinite(n)) throw new Error('limit must be a number')
+  return Math.min(EVENTS_MAX_LIMIT, Math.max(1, Math.trunc(n)))
+}
+
+function clampAfterSeq(raw: unknown): number {
+  if (raw === undefined || raw === null) return 0
+  const n = Number(raw)
+  if (!Number.isFinite(n)) throw new Error('afterSeq must be a number')
+  return Math.max(0, Math.trunc(n))
+}
 
 export class Bridge implements ConnectionHost {
   sodium!: Sodium
@@ -744,7 +764,7 @@ export class Bridge implements ConnectionHost {
   private tryAutoApprove(d: Record<string, unknown>, deliver: () => void): boolean {
     const requestId = typeof d.requestId === 'string' ? d.requestId : ''
     if (!requestId || this.autoApproveFailed.has(requestId)) return false
-    const rule = findMatchingRule(this.store.listRules(), d.toolName, d.input, typeof d.blockedPath === 'string' ? { blockedPath: d.blockedPath } : {})
+    const rule = findMatchingRule(this.store.listRules(), d.toolName, d.input, { ...riskContextOf(d), home: homedir() })
     if (!rule) return false
     const tool = String(d.toolName).replace(/[\u0000-\u001f]/g, ' ').slice(0, 60)
     void this.gateway
@@ -1036,8 +1056,8 @@ export class Bridge implements ConnectionHost {
       }
 
       case 'remote.events': {
-        const after = Number(params.afterSeq ?? 0)
-        const limit = Math.min(Number(params.limit ?? 200), 1000)
+        const after = clampAfterSeq(params.afterSeq)
+        const limit = clampEventLimit(params.limit)
         const keys = Array.isArray(params.sessionKeys) ? (params.sessionKeys as string[]) : undefined
         return this.store.eventsSince(after, limit, keys).map((r) => ({
           seq: r.seq,

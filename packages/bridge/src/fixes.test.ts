@@ -149,6 +149,7 @@ describe('fresh device and dedupe', () => {
     const ws = { on() {}, close() {}, send() {} } as never
     const conn = new DeviceConnection(ws, { onClosed() {} } as never, 'x') as any
     conn.send = (e: unknown) => sent.push(e)
+    conn.device = { scopes: ['sessions'], scopeExpiry: {} }
     conn.deliver('a', {}, 5, 'k')
     conn.deliver('a', {}, 5, 'k')
     conn.deliver('a', {}, 4, 'k')
