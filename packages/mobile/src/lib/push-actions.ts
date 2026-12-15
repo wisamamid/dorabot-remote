@@ -2,6 +2,7 @@
  * What to do with a notification tap or action button. Pure routing plus the
  * approve/deny flow, with every side effect injected so it can be tested.
  */
+import { riskContextOf } from '@dorabot-remote/protocol'
 import { authLevelFor, verdictAllows } from './approval-auth.js'
 import { decryptWithKeyInfo, pushKeyId, type StoredPushKey } from './push-keys.js'
 
@@ -86,11 +87,11 @@ export async function runDecision(route: Extract<PushRoute, { type: 'decide' }>,
   if (verdict === 'cancelled' || verdict === 'failed') return { status: 'cancelled', message: 'Not confirmed. Nothing was changed.' }
   const gone: DecisionOutcome = { status: 'already_resolved', message: 'Already handled.' }
   try {
-    const pending = (await deps.rpc('tool.pending')) as Array<{ requestId?: string; toolName?: string; input?: Record<string, unknown> }> | null
+    const pending = (await deps.rpc('tool.pending')) as Array<{ requestId?: string; toolName?: string; input?: Record<string, unknown>; cwd?: string; home?: string; blockedPath?: string }> | null
     const entry = Array.isArray(pending) ? pending.find((p) => p.requestId === route.rid) : undefined
     if (!entry) return gone
     // Tiered approvals: a risky approve needs its own Face ID, never the one a moment ago.
-    if (route.decision === 'approve' && authLevelFor(entry.toolName, entry.input) === 'fresh') {
+    if (route.decision === 'approve' && authLevelFor(entry.toolName, entry.input, riskContextOf(entry)) === 'fresh') {
       const v = deps.verifyFresh ? await deps.verifyFresh() : 'failed'
       if (!verdictAllows(v, deps.native ?? true)) return { status: 'cancelled', message: v === 'unavailable' ? 'Risky actions need Face ID or a passcode. Open the app to review it.' : 'Not confirmed. Nothing was approved.' }
     }

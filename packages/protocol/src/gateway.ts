@@ -103,6 +103,9 @@ export interface PendingApproval {
   title?: string
   decisionReason?: string
   blockedPath?: string
+  /** Session working directory and the Mac's home folder, when the gateway sends them. Used by the risk classifier; unknown fails closed. */
+  cwd?: string
+  home?: string
   agentId?: string
   toolUseId?: string
   sdkRequestId?: string
