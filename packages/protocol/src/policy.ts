@@ -305,3 +305,8 @@ export function scopesForEvent(event: string, sessionKey: string | null | undefi
 export function activeScopes(scopes: readonly Scope[], expiry: Record<string, number> | undefined | null, now = Date.now()): Scope[] {
   return scopes.filter((s) => { const at = expiry?.[s]; return at === undefined || at > now })
 }
+
+/** True when a device holding `scopes` may be sent (or replayed) this event. */
+export function canReceiveEvent(event: string, sessionKey: string | null | undefined, scopes: readonly Scope[]): boolean {
+  return scopesForEvent(event, sessionKey).every((s) => scopes.includes(s))
+}

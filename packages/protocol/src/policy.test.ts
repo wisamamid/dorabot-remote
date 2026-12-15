@@ -156,3 +156,14 @@ describe('event scopes', () => {
     expect(activeScopes(['sessions'], undefined)).toEqual(['sessions'])
   })
 })
+
+import { canReceiveEvent } from './policy.js'
+describe('canReceiveEvent (remote.events filter)', () => {
+  it('hides approval events from a sessions-only device', () => {
+    expect(canReceiveEvent('agent.tool_approval', 'k', ['sessions'])).toBe(false)
+    expect(canReceiveEvent('agent.tool_approval_resolved', 'k', ['sessions'])).toBe(false)
+    expect(canReceiveEvent('agent.message', 'k', ['sessions'])).toBe(true)
+    expect(canReceiveEvent('agent.tool_approval', 'k', ['sessions', 'approvals'])).toBe(true)
+    expect(canReceiveEvent('agent.message', 'k', ['approvals'])).toBe(false)
+  })
+})

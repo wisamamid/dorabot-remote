@@ -10,6 +10,7 @@ import {
   SCOPE_DEFAULTS,
   encodePairingPayload,
   riskContextOf,
+  canReceiveEvent,
   fingerprint,
   fromB64,
   deriveRelayToken,
@@ -672,7 +673,7 @@ export class Bridge implements ConnectionHost {
     let cwd: string | null = null
     for (const method of ['sessions.list', 'status'] as const) {
       try {
-        const res = await this.gateway.rpc(method)
+        const res = await this.gateway.rpc(method, {}, 3000)
         cwd = findSessionCwd(method === 'status' ? (res as { sessions?: unknown })?.sessions : res, key)
         if (cwd) break
       } catch {
@@ -1152,12 +1153,16 @@ export class Bridge implements ConnectionHost {
         const after = clampAfterSeq(params.afterSeq)
         const limit = clampEventLimit(params.limit)
         const keys = Array.isArray(params.sessionKeys) ? (params.sessionKeys as string[]) : undefined
-        return this.store.eventsSince(after, limit, keys).map((r) => ({
-          seq: r.seq,
-          event: r.event,
-          sessionKey: r.sessionKey,
-          data: JSON.parse(r.data),
-        }))
+        // Same gate as live delivery: an approval event needs `approvals` as well as `sessions`.
+        return this.store
+          .eventsSince(after, limit, keys)
+          .filter((r) => canReceiveEvent(r.event, r.sessionKey, conn.scopes))
+          .map((r) => ({
+            seq: r.seq,
+            event: r.event,
+            sessionKey: r.sessionKey,
+            data: JSON.parse(r.data),
+          }))
       }
 
       default:

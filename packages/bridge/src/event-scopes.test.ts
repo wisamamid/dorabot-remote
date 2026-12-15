@@ -91,3 +91,14 @@ describe('remote.events limit', () => {
     expect(() => clampEventLimit(Infinity)).toThrow()
   })
 })
+
+describe('live snapshot', () => {
+  it('drops pendingApproval for a device without approvals', () => {
+    const a = make({ scopes: ['sessions'] })
+    a.conn.forward('session.snapshot', { pendingApproval: { requestId: 'r' } }, undefined, 'k')
+    expect((a.sent[0] as any).data.pendingApproval).toBeNull()
+    const b = make({ scopes: ['sessions', 'approvals'] })
+    b.conn.forward('session.snapshot', { pendingApproval: { requestId: 'r' } }, undefined, 'k')
+    expect((b.sent[0] as any).data.pendingApproval).toEqual({ requestId: 'r' })
+  })
+})

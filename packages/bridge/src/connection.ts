@@ -353,15 +353,15 @@ export class DeviceConnection {
     this.recheckDevice()
     if (this.closed || !this.device) return
 
-    if (!isMethodAllowed(env.method, this.device.scopes)) {
+    if (!isMethodAllowed(env.method, this.scopes)) {
       this.host.log(`refused ${env.method} from ${this.device.name} (scopes: ${this.device.scopes.join(', ')})`)
-      fail(denialReason(env.method, this.device.scopes), 'forbidden')
+      fail(denialReason(env.method, this.scopes), 'forbidden')
       return
     }
 
     // Drop params the phone has no business sending (e.g. tool.approve modifiedInput
     // without `terminal`). Done once, before anything is forwarded.
-    params = sanitizeParams(env.method, params, this.device.scopes)
+    params = sanitizeParams(env.method, params, this.scopes)
 
     this.host.auditRpc?.(this, env.method, env.id, params) // SEC-S3: audit log hook
     try {
@@ -583,6 +583,8 @@ export class DeviceConnection {
         this.sentGlobalSeq = seq
       }
     }
+    // A live snapshot carries the pending approval too.
+    if (event === 'session.snapshot' && !this.scopes.includes('approvals') && data && typeof data === 'object') data = { ...(data as object), pendingApproval: null }
     this.send({ t: 'event', event, data, seq, sessionKey: sessionKey ?? undefined })
   }
 
