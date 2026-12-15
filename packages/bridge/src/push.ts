@@ -39,6 +39,9 @@ export function relayHttpBase(url: string): string {
 export class PushNotifier {
   private readonly seen = new Map<string, number>()
   private readonly lastApproval = new Map<string, number>()
+  /** Approvals coalesced away inside a window, sent as one trailing push when it ends unless resolved first. */
+  private readonly deferred = new Map<string, { deviceId: string; rid: string; content: PushContent | null }>()
+  private readonly deferTimers = new Map<string, ReturnType<typeof setTimeout>>()
   /** Per-session run tallies for the end-of-run summary: the gateway does not send them. */
   private readonly runs = new Map<string, RunStats>()
   private readonly fetchFn: typeof fetch
@@ -58,6 +61,12 @@ export class PushNotifier {
 
     const sessionKey = typeof d.sessionKey === 'string' ? d.sessionKey : ''
     if (sessionKey && name.startsWith('agent.') && name !== 'agent.result' && name !== 'agent.error') this.trackRun(sessionKey, name, d, ts)
+
+    // Answered anywhere (desktop, another phone, timeout): its trailing push is stale.
+    if (name === 'agent.tool_approval_resolved') {
+      if (typeof d.requestId === 'string' && d.requestId) this.resolveApproval(d.requestId.slice(0, 128))
+      return []
+    }
 
     let kind: PushKind
     let rid: string
@@ -121,12 +130,48 @@ export class PushNotifier {
       this.remember(key, now)
       if (kind === 'approval') {
         const last = this.lastApproval.get(device.id)
-        if (last !== undefined && now - last < APPROVAL_COALESCE_MS) continue
+        if (last !== undefined && now - last < APPROVAL_COALESCE_MS) {
+          this.defer(device.id, rid, content, last + APPROVAL_COALESCE_MS - now)
+          continue
+        }
         this.lastApproval.set(device.id, now)
       }
       out.push(this.send(device, kind, rid, content))
     }
     return out
+  }
+
+  /** Hold a coalesced approval; the trailing push goes out when the window ends, if it is still pending. */
+  private defer(deviceId: string, rid: string, content: PushContent | null, delayMs: number): void {
+    this.deferred.set(`${deviceId}:${rid}`, { deviceId, rid, content })
+    if (this.deferTimers.has(deviceId)) return
+    const timer = setTimeout(() => this.flushDeferred(deviceId), Math.max(0, delayMs))
+    timer.unref?.()
+    this.deferTimers.set(deviceId, timer)
+  }
+
+  private flushDeferred(deviceId: string): void {
+    this.deferTimers.delete(deviceId)
+    const device = this.opts.store.listDevices().find((d) => d.id === deviceId)
+    for (const [key, item] of [...this.deferred]) {
+      if (item.deviceId !== deviceId) continue
+      this.deferred.delete(key)
+      if (!device || !this.eligible(device, 'approval')) continue
+      this.lastApproval.set(deviceId, this.now())
+      void this.send(device, 'approval', item.rid, item.content)
+    }
+  }
+
+  /** The approval was answered (tool.approve / tool.deny): drop its trailing push if one is waiting. */
+  resolveApproval(rid: string): void {
+    for (const [key, item] of [...this.deferred]) {
+      if (item.rid !== rid) continue
+      this.deferred.delete(key)
+      if (![...this.deferred.values()].some((d) => d.deviceId === item.deviceId)) {
+        clearTimeout(this.deferTimers.get(item.deviceId))
+        this.deferTimers.delete(item.deviceId)
+      }
+    }
   }
 
   private eligible(device: DeviceRecord, kind: PushKind): boolean {

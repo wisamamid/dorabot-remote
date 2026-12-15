@@ -34,6 +34,7 @@ import { encodeOutbound } from './compress.js'
 /** Replay is paced against this so a long catch-up cannot blow the socket buffer. */
 const SEND_HIGH_WATER_BYTES = 512 * 1024
 const REPLAY_CHUNK = 200
+const BACKFILL_CHUNK = 1000
 /** XChaCha20-Poly1305 tag. */
 const SEAL_OVERHEAD_BYTES = 16
 
@@ -378,10 +379,17 @@ export class DeviceConnection {
         // Backfill anything that happened on these sessions before the device
         // started following them. Without this, a session the phone itself just
         // started appears empty: its first events landed before the subscribe.
+        // Page like replayLoop: a single 1000-row query would silently drop the rest of a long session.
         for (const k of fresh) {
-          const from = Math.max(this.sentSeqByKey.get(k) ?? 0, this.authSeq)
-          const rows = this.host.eventsSince(from, 1000, [k]).filter((r) => r.sessionKey === k)
-          for (const row of rows) this.deliver(row.event, JSON.parse(row.data), row.seq, k)
+          let cursor = Math.max(this.sentSeqByKey.get(k) ?? 0, this.authSeq)
+          for (;;) {
+            const rows = this.host.eventsSince(cursor, BACKFILL_CHUNK, [k])
+            for (const row of rows) {
+              if (row.sessionKey === k) this.deliver(row.event, JSON.parse(row.data), row.seq, k)
+              cursor = row.seq
+            }
+            if (rows.length < BACKFILL_CHUNK) break
+          }
         }
 
         for (const k of keys) {
